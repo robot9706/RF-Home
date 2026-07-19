@@ -1,0 +1,16 @@
+﻿{
+  "configurations": [
+    {
+      "name": "arm",
+      "generator": "Ninja",
+      "configurationType": "Debug",
+      "inheritEnvironments": [ "gcc-arm" ],
+      "buildRoot": "${projectDir}/build",
+      "installRoot": "${projectDir}/build",
+      "cmakeCommandArgs": "",
+      "buildCommandArgs": "",
+      "ctestCommandArgs": "",
+      "cmakeToolchain": "${projectDir}/../cmake/stm32wl33-arm-none-eabi-toolchain.cmake"
+    }
+  ]
+}
