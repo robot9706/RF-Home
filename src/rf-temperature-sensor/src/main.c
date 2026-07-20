@@ -12,30 +12,27 @@ SLPAWUR_FrameInit LPAWUR_FrameInitStruct;
 SMRSubGConfig_t MRSUBG_RadioInitStruct;
 MRSubG_PcktBasicFields_t MRSUBG_PacketSettingsStruct;
 
-static volatile uint8_t evt = 0;
-
-static uint8_t counter = 0;
-static uint8_t targetCounter = 10;
-
-static uint8_t txCycles = 0;
-#define MAX_TX_CYCLES (3)
+static volatile uint8_t timerEvent = 0;
 
 #define MSG_SIZE (8)
 static uint8_t radioData[MSG_SIZE] = { 'H', 'e', 'l', 'l', 'o', ' ', ':', '3' };
 
+#define MAX_TX_CYCLES (3)
+
 #define RTC_ASYNCH_PREDIV 0x7F
 #define RTC_SYNCH_PREDIV  0x00F9
 
+#define RTC_SLEEP_S 10
+
 #define TIM_PRESCALER_VALUE (uint32_t)(((SystemCoreClock) / (10)) - 1)
 
-#define LPAWUR_PAYLOAD_LEN 7
-uint8_t LPAWUR_Payload[8];
+#define TX_TIMEOUT_MS 500
 
 static void SystemClock_Config(void)
 {
 	__HAL_RCC_GPIOB_CLK_ENABLE();
 
-	// Enable HSE
+	// Enable HSE on PB1
 	GPIO_InitTypeDef GPIO_InitStruct;
 	GPIO_InitStruct.Mode = GPIO_MODE_OUTPUT_PP;
 	GPIO_InitStruct.Pull = GPIO_NOPULL;
@@ -44,7 +41,6 @@ static void SystemClock_Config(void)
 	HAL_GPIO_Init(GPIOB, &GPIO_InitStruct);
 	HAL_GPIO_WritePin(GPIOB, GPIO_PIN_1, GPIO_PIN_SET);
 
-	// Setup clocks
 	RCC_OscInitTypeDef RCC_OscInitStruct = { 0 };
 	RCC_ClkInitTypeDef RCC_ClkInitStruct = { 0 };
 
@@ -65,29 +61,6 @@ static void SystemClock_Config(void)
 	{
 		Error_Handler();
 	}
-}
-
-static void SystemClockHSI_Config(void)
-{
-	//RCC_OscInitTypeDef RCC_OscInitStruct = { 0 };
-	//RCC_ClkInitTypeDef RCC_ClkInitStruct = { 0 };
-
-	///** Configure the SYSCLKSource clocks dividers */
-	//RCC_ClkInitStruct.SYSCLKSource = RCC_SYSCLKSOURCE_HSI;
-	//RCC_ClkInitStruct.SYSCLKDivider = RCC_RC64MPLL_DIV4;
-	//if (HAL_RCC_ClockConfig(&RCC_ClkInitStruct, FLASH_WAIT_STATES_1) != HAL_OK)
-	//{
-	//	Error_Handler();
-	//}
-
-	//RCC_OscInitStruct.OscillatorType = RCC_OSCILLATORTYPE_HSE;
-	//RCC_OscInitStruct.HSEState = RCC_HSE_OFF;
-	//if (HAL_RCC_OscConfig(&RCC_OscInitStruct) != HAL_OK)
-	//{
-	//	Error_Handler();
-	//}
-
-	// HAL_GPIO_WritePin(GPIOB, GPIO_PIN_1, GPIO_PIN_RESET);
 }
 
 static void PeriphCommonClock_Config(void)
@@ -276,67 +249,68 @@ static void MRSUBG_Init(void)
 	MRSUBG_PacketSettingsStruct.LengthWidth = BYTE_LEN_1;
 	MRSUBG_PacketSettingsStruct.SyncPresent = ENABLE;
 	HAL_MRSubG_PacketBasicInit(&MRSUBG_PacketSettingsStruct);
+
+	HAL_MRSubG_PktBasicSetPayloadLength(MSG_SIZE);
+	__HAL_MRSUBG_SET_TX_MODE(TX_NORMAL);
+	__HAL_MRSUBG_SET_DATABUFFER0_POINTER((uint32_t)&radioData);
 }
 
 static void EnterDeepSleep(uint32_t sleepForS)
 {
-	//SystemClockHSI_Config();
+	// Disable HSE
 	HAL_RCC_DeInit();
-
 	HAL_GPIO_WritePin(GPIOB, GPIO_PIN_1, GPIO_PIN_RESET);
 
-	HAL_PWREx_EnableInternalWakeUpLine(PWR_WAKEUP_LPAWUR, PWR_WUP_RISIEDG);
+	HAL_SuspendTick();
 
+	// Setup wakeup (RTC & LPAWU)
+	HAL_PWREx_EnableInternalWakeUpLine(PWR_WAKEUP_LPAWUR, PWR_WUP_RISIEDG);
+	HAL_PWREx_EnableInternalWakeUpLine(PWR_WAKEUP_RTC, PWR_WUP_RISIEDG);
+
+	HAL_RTCEx_DeactivateWakeUpTimer(&hrtc);
 	LL_LPAWUR_SetState(DISABLE);
 
 	__HAL_PWR_CLEAR_FLAG(PWR_FLAG_LPAWUR);
-	HAL_SuspendTick();
+	__HAL_PWR_CLEAR_FLAG(PWR_FLAG_RTC);
 
 	HAL_LPAWUR_ClearStatus();
 	LL_LPAWUR_SetWakeUpLevel(WAKEUP_FRAME_VALID);
 	LL_LPAWUR_SetState(ENABLE);
-
-	//__HAL_PWR_CLEAR_FLAG(PWR_FLAG_DEEPSTOPF);
-	//__HAL_PWR_CLEAR_FLAG(PWR_FLAG_WUFA_ALL);
-	//__HAL_PWR_CLEAR_FLAG(PWR_FLAG_RTC);
-	//__HAL_PWR_CLEAR_FLAG(PWR_FLAG_LPAWUR);
-
-	//HAL_PWREx_EnableInternalWakeUpLine(PWR_WAKEUP_RTC, PWR_WUP_RISIEDG);
 	
-	//HAL_RTCEx_DeactivateWakeUpTimer(&hrtc);
-
-	//uint32_t realWait = (sleepForS > 0 ? (sleepForS - 1) : 0);
-
-	//HAL_RTCEx_SetWakeUpTimer_IT(&hrtc, realWait, RTC_WAKEUPCLOCK_CK_SPRE_16BITS);
+	uint32_t realWait = (sleepForS > 0 ? (sleepForS - 1) : 0);
+	HAL_RTCEx_SetWakeUpTimer_IT(&hrtc, realWait, RTC_WAKEUPCLOCK_CK_SPRE_16BITS);
 	
-	// SystemClock_Config_HSI();
-
-	/* Enter the Deepstop mode */
-	printf("Z\n");
+	// Enter the Deepstop mode
+	printf("Zzz\n");
 	sConfigDEEPSTOP.deepStopMode = PWR_DEEPSTOP_WITH_SLOW_CLOCK_ON;
 	HAL_PWR_ConfigDEEPSTOP(&sConfigDEEPSTOP);
 	HAL_PWR_EnterDEEPSTOPMode();
 }
 
-static void MRSUBG_TxPacket(void)
+static HAL_StatusTypeDef MRSUBG_TxPacket(void)
 {
 	__HAL_MRSUBG_STROBE_CMD(CMD_TX);
+
+	uint32_t tickstart = HAL_GetTick();
 
 	/* Wait for TX done */
 	while ((__HAL_MRSUBG_GET_RFSEQ_IRQ_STATUS() & MR_SUBG_GLOB_STATUS_RFSEQ_IRQ_STATUS_TX_DONE_F) == 0)
 	{
-		uint32_t status = __HAL_MRSUBG_GET_RFSEQ_IRQ_STATUS();
-		printf("%04lx\n", status);
-		HAL_Delay(250);
+		if ((HAL_GetTick() - tickstart) > TX_TIMEOUT_MS)
+		{
+			return HAL_TIMEOUT;
+		}
 	}
 
 	/* Clear the IRQ flag */
 	__HAL_MRSUBG_CLEAR_RFSEQ_IRQ_FLAG(MR_SUBG_GLOB_STATUS_RFSEQ_IRQ_STATUS_TX_DONE_F);
+
+	return HAL_OK;
 }
 
 void HAL_TIM_PeriodElapsedCallback(TIM_HandleTypeDef* htim)
 {
-	evt = 1;
+	timerEvent = 1;
 }
 
 int __io_putchar(int ch)
@@ -344,6 +318,16 @@ int __io_putchar(int ch)
 	HAL_UART_Transmit(&huart1, (uint8_t*)&ch, 1, HAL_MAX_DELAY);
 
 	return ch;
+}
+
+static uint8_t GenerateCycleCount()
+{
+	uint32_t random;
+	HAL_RNG_GenerateRandomNumber(&hrng, &random);
+
+	// 1 cycle = 100ms (TIM2)
+	// At least 1 cycle + random 10
+	return 1 + (uint32_t)(((uint64_t)random * 10 + (UINT16_MAX / 2)) / UINT16_MAX);
 }
 
 int main(void)
@@ -355,69 +339,60 @@ int main(void)
 	PeriphCommonClock_Config();
 
 	USART1_Init();
-	printf("[INIT]\n");
+	printf("[INIT] ");
 
-	printf("RTC\n");
+	printf("RTC ");
 	RTC_Init();
 
-	printf("RNG\n");
+	printf("RNG ");
 	RNG_Init();
 
-	printf("TIM\n");
+	printf("TIM ");
 	TIM_Init();
 
-	printf("RF\n");
+	printf("RF ");
 	MRSUBG_Init();
 
-	printf("LRF\n");
+	printf("LRF ");
 	LPAWUR_Init();
+	
+	printf("\n");
 
-	uint32_t random;
-	HAL_RNG_GenerateRandomNumber(&hrng, &random);
+	uint8_t targetCounter = GenerateCycleCount();
+	uint8_t currentCounter = 0;
 
-	targetCounter = 1 + (uint32_t)(((uint64_t)random * 10 + (UINT16_MAX / 2)) / UINT16_MAX);
-	printf("Cycle %d\n", targetCounter);
+	uint8_t transmitCycles = 0;
 
-	HAL_MRSubG_PktBasicSetPayloadLength(MSG_SIZE);
-	__HAL_MRSUBG_SET_TX_MODE(TX_NORMAL);
-	__HAL_MRSUBG_SET_DATABUFFER0_POINTER((uint32_t)&radioData);
-
-	printf("Start\n");
+	printf("[START]\n");
 	TIM_Start();
 	
 	while (1)
 	{
-		if (evt)
+		if (timerEvent)
 		{
-			evt = 0;
+			timerEvent = 0;
+			currentCounter += 1;
+		}
 
-			counter += 1;
+		if (currentCounter >= targetCounter)
+		{
+			currentCounter = 0;
 
-			if (counter >= targetCounter)
+			MRSUBG_TxPacket();
+
+			transmitCycles += 1;
+			if (transmitCycles >= MAX_TX_CYCLES)
 			{
-				counter = 0;
-
-				HAL_RNG_GenerateRandomNumber(&hrng, &random);
-				targetCounter = 1 + (uint32_t)(((uint64_t)random * 10 + (UINT16_MAX / 2)) / UINT16_MAX);
-				printf("TX! Next cycle %d\n", targetCounter);
-
-				MRSUBG_TxPacket();
-
-				txCycles += 1;
-				if (txCycles >= MAX_TX_CYCLES)
-				{
-					break;
-				}
+				break;
 			}
+
+			targetCounter = GenerateCycleCount();
 		}
 	}
 
 	TIM_Stop();
 
-	printf("Going to sleep in 1s\n");
-	HAL_Delay(1000);
-
-	EnterDeepSleep(10);
+	EnterDeepSleep(RTC_SLEEP_S);
 
 	while (1)
 	{
@@ -431,8 +406,6 @@ void Error_Handler(void)
 
 	while (1)
 	{
-		const char data = 'F';
-		HAL_UART_Transmit(&huart1, (uint8_t*)&data, 1, HAL_MAX_DELAY);
 	}
 }
 
